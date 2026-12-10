@@ -85,20 +85,32 @@ jobs:
           }
 
           $logPath = Join-Path $env:GITHUB_WORKSPACE 'unity-export.log'
-          & $unity `
-            -batchmode -nographics -quit `
-            -projectPath "$env:GITHUB_WORKSPACE" `
-            -executeMethod QuickOpenSceneBuild.PackageExporter.Export `
-            -logFile "$logPath"
-
-          if ($LASTEXITCODE -ne 0) {
+          $unityArgs = @(
+            '-batchmode', '-nographics', '-quit',
+            '-projectPath', $env:GITHUB_WORKSPACE,
+            '-executeMethod', 'QuickOpenSceneBuild.PackageExporter.Export',
+            '-logFile', $logPath
+          )
+          $process = Start-Process -FilePath $unity -ArgumentList $unityArgs -Wait -PassThru -NoNewWindow
+          if ($process.ExitCode -ne 0) {
             if (Test-Path $logPath) { Get-Content $logPath -Tail 200 }
-            exit $LASTEXITCODE
+            exit $process.ExitCode
           }
 
           $packagePath = Join-Path $env:QOS_OUTPUT_DIR "QuickOpenScene-$($env:QOS_VERSION).unitypackage"
-          if (-not (Test-Path $packagePath)) { throw "Missing unitypackage: $packagePath" }
-          Write-Output "unitypackage generated: $($packagePath.Replace('\', '/'))"
+          $deadline = (Get-Date).AddMinutes(10)
+          $lastSize = -1
+          while ($true) {
+            $file = Get-Item $packagePath -ErrorAction SilentlyContinue
+            if ($file -and $file.Length -gt 0 -and $file.Length -eq $lastSize) { break }
+            $lastSize = if ($file) { $file.Length } else { -1 }
+            if ((Get-Date) -gt $deadline) {
+              if (Test-Path $logPath) { Get-Content $logPath -Tail 200 }
+              throw "Timed out waiting for unitypackage: $packagePath"
+            }
+            Start-Sleep -Seconds 2
+          }
+          Write-Output "unitypackage generated: $($packagePath.Replace('\', '/')) ($($file.Length) bytes)"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
