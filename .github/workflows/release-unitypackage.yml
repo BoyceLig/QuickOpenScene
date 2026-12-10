@@ -98,8 +98,7 @@ jobs:
 
           $packagePath = Join-Path $env:QOS_OUTPUT_DIR "QuickOpenScene-$($env:QOS_VERSION).unitypackage"
           if (-not (Test-Path $packagePath)) { throw "Missing unitypackage: $packagePath" }
-          [IO.File]::AppendAllText($env:GITHUB_ENV, 'PACKAGE_PATH=' + $packagePath + [Environment]::NewLine)
-          Write-Output "unitypackage generated: $packagePath"
+          Write-Output "unitypackage generated: $($packagePath.Replace('\', '/'))"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -107,7 +106,7 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: QuickOpenScene ${{ env.QOS_VERSION }}
           body_path: ${{ env.RELEASE_NOTES_PATH }}
-          files: ${{ env.PACKAGE_PATH }}
+          files: ${{ env.QOS_OUTPUT_DIR }}/QuickOpenScene-${{ env.QOS_VERSION }}.unitypackage
           generate_release_notes: false
           fail_on_unmatched_files: true
           prerelease: ${{ contains(env.QOS_VERSION, '-') }}
