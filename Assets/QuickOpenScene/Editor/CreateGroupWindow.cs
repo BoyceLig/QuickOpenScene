@@ -46,18 +46,11 @@ namespace QuickOpenScene
 
         void OnEnable()
         {
-            int tempIndex;
-            if (Config.GroupIndexPanel == 0)
-            {
-                tempIndex = 0;
-            }
-            else
-            {
-                tempIndex = Config.GroupIndexPanel - 1;
-            }
+            var groups = SceneConfigData.sceneConfig.groupConfigs;
+            int tempIndex = Config.GroupIndexPanel > 0 ? Config.GroupIndexPanel - 1 : 0;
+            if (tempIndex < 0 || tempIndex >= groups.Count) tempIndex = 0;
 
-            groupName = SceneConfigData.sceneConfig.groupConfigs[tempIndex].groupName;
-            groupName = NameAdd(groupName);
+            groupName = NameAdd(groups.Count > 0 ? groups[tempIndex].groupName : "Default");
             bool nameRepeat = false;
             do
             {
@@ -119,30 +112,37 @@ namespace QuickOpenScene
 
             if (GUILayout.Button("确认"))
             {
-                if (useBindPath)
+                if (string.IsNullOrEmpty(groupName))
                 {
-                    if (!Directory.Exists(path))
-                    {
-                        string log = "路径不存在";
-                        Debug.LogWarning(log);
-                    }
+                    Debug.LogWarning("分组名不能为空");
+                    return;
                 }
 
-                for (int i = 0; i < SceneConfigData.sceneConfig.groupConfigs.Count; i++)
+                if (useBindPath && !Directory.Exists(path))
+                {
+                    Debug.LogWarning("路径不存在");
+                    return;
+                }
+
+                var groups = SceneConfigData.sceneConfig.groupConfigs;
+                for (int i = 0; i < groups.Count; i++)
                 {
                     //当为修改模式时，重名检测不检测自己
-                    if (CommandIndex == 2 && i == Config.CurrGroupIndex)
-                    {
-                        break;
-                    }
+                    if (CommandIndex == 2 && i == Config.CurrGroupIndex) continue;
 
-                    //重名检测所有
-                    if (SceneConfigData.sceneConfig.groupConfigs[i].groupName == groupName)
+                    if (groups[i].groupName == groupName)
                     {
-                        if (EditorUtility.DisplayDialog("命名警告", $"当前分组命名重复，点击确认命名将为：{NameAdd(groupName)},点击取消重新输入命名。", "确认", "取消"))
+                        string suggested = NameAdd(groupName);
+                        if (EditorUtility.DisplayDialog("命名警告",
+                                $"当前分组命名重复，点击确认命名将为：{suggested},点击取消重新输入命名。", "确认", "取消"))
                         {
-                            NameAdd(groupName);
+                            groupName = suggested;
                         }
+                        else
+                        {
+                            return;
+                        }
+
                         break;
                     }
                 }
@@ -151,24 +151,27 @@ namespace QuickOpenScene
                 {
                     //创建分组
                     case 1:
-
-                        SceneConfigData.sceneConfig.groupConfigs.Add(new GroupConfigInfo(groupName, useBindPath, (GroupConfigInfo.Type)refreshType, path, new List<SceneConfigInfo>()));
+                        groups.Add(new GroupConfigInfo(groupName, useBindPath, (GroupConfigInfo.Type)refreshType, path,
+                            new List<SceneConfigInfo>()));
                         //跳转到新建的组
-                        Config.GroupIndexPanel = SceneConfigData.sceneConfig.groupConfigs.Count;
-                        SceneConfigManage.RefreshCurrSceneConfigForPath(Config.CurrGroupIndex);
+                        Config.GroupIndexPanel = groups.Count;
+                        if (useBindPath) SceneConfigManage.RefreshCurrSceneConfigForPath(groups.Count - 1);
                         break;
                     //重命名分组
                     case 2:
-                        SceneConfigData.sceneConfig.groupConfigs[Config.CurrGroupIndex].groupName = groupName;
-                        SceneConfigData.sceneConfig.groupConfigs[Config.CurrGroupIndex].UseBindPath = useBindPath;
-                        SceneConfigData.sceneConfig.groupConfigs[Config.CurrGroupIndex].Path = path;
-                        SceneConfigData.sceneConfig.groupConfigs[Config.CurrGroupIndex].RefreshType = (GroupConfigInfo.Type)refreshType;
-                        Config.GroupStr[Config.GroupIndexPanel] = groupName;
-                        SceneConfigManage.RefreshCurrSceneConfigForPath(Config.CurrGroupIndex);
+                        if (Config.CurrGroupIndex < 0 || Config.CurrGroupIndex >= groups.Count) break;
+                        var currGroup = groups[Config.CurrGroupIndex];
+                        currGroup.groupName = groupName;
+                        currGroup.UseBindPath = useBindPath;
+                        currGroup.Path = path;
+                        currGroup.RefreshType = (GroupConfigInfo.Type)refreshType;
+                        if (useBindPath) SceneConfigManage.RefreshCurrSceneConfigForPath(Config.CurrGroupIndex);
                         break;
                     default:
                         break;
                 }
+
+                Config.InvalidateGroupStr();
                 SceneConfigData.instance.SaveDate();
                 Close();
             }
@@ -179,7 +182,7 @@ namespace QuickOpenScene
             string numstr = string.Empty;
             for (int i = str.Length - 1; i >= 0; i--)
             {
-                if (str[i] <= '9' & str[i] >= '0')
+                if (str[i] >= '0' && str[i] <= '9')
                 {
                     numstr += str[i];
                 }
@@ -190,14 +193,15 @@ namespace QuickOpenScene
             }
             char[] tempNumStr = numstr.ToCharArray();
             Array.Reverse(tempNumStr);
-            number = int.Parse(new string(tempNumStr));
             strout = str.Remove(str.Length - tempNumStr.Length);
             numCount = tempNumStr.Length;
+            if (!int.TryParse(new string(tempNumStr), out number)) number = 0;
         }
 
         public static string NameAdd(string str)
         {
-            if (int.TryParse(str.Last().ToString(), out _))
+            if (string.IsNullOrEmpty(str)) return "1";
+            if (int.TryParse(str[str.Length - 1].ToString(), out _))
             {
                 string name;
                 int num, numCount;

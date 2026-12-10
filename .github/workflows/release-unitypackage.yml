@@ -1,0 +1,114 @@
+name: Release unitypackage
+
+on:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # 自托管 runner 上已安装并激活 Unity；可通过仓库 Variables 覆盖路径
+  UNITY_EDITOR_PATH: ${{ vars.UNITY_EDITOR_PATH }}
+  QOS_PACKAGE_DIR: Assets/QuickOpenScene
+  QOS_CHANGELOG_PATH: Assets/QuickOpenScene/ChangeLog.txt
+  QOS_OUTPUT_DIR: Build
+
+jobs:
+  release:
+    runs-on: [self-hosted, windows]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version from tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Tag '$tag' 不是有效的版本号（示例：2.0.0 或 v2.0.0）。"
+          }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "QOS_VERSION=$version`n")
+
+      - name: Validate package version
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:QOS_PACKAGE_DIR 'package.json'
+          if (-not (Test-Path $path)) { throw "未找到 $path" }
+          $version = (Get-Content $path -Raw | ConvertFrom-Json).version
+          if ($version -ne $env:QOS_VERSION) {
+            throw "版本号不一致：tag=$($env:QOS_VERSION)，package.json=$version"
+          }
+          Write-Output "版本校验通过：$version"
+
+      - name: Generate release notes from ChangeLog
+        shell: pwsh
+        run: |
+          $lines = Get-Content $env:QOS_CHANGELOG_PATH -Encoding UTF8
+          $header = "v $($env:QOS_VERSION)"
+          $start = [Array]::FindIndex($lines, [Predicate[string]]{ param($line) $line.Trim() -eq $header })
+          if ($start -lt 0) { throw "ChangeLog 中未找到版本段落：$header" }
+
+          $notes = New-Object System.Collections.Generic.List[string]
+          for ($i = $start + 1; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+            if ([string]::IsNullOrWhiteSpace($line)) { break }
+            $notes.Add($line)
+          }
+          if ($notes.Count -eq 0) { throw "ChangeLog 段落 $header 没有条目" }
+
+          New-Item -ItemType Directory -Force -Path $env:QOS_OUTPUT_DIR | Out-Null
+          $notesPath = Join-Path $env:QOS_OUTPUT_DIR 'release-notes.md'
+          [IO.File]::WriteAllLines($notesPath, $notes.ToArray(), (New-Object Text.UTF8Encoding($false)))
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_NOTES_PATH=$notesPath`n")
+          Write-Output "发布说明已生成：$notesPath"
+
+      - name: Export unitypackage
+        shell: pwsh
+        run: |
+          $unity = $env:UNITY_EDITOR_PATH
+          if ([string]::IsNullOrWhiteSpace($unity)) {
+            $unity = 'E:\Program Files\Unity\2022.3.62f3\Editor\Unity.exe'
+          }
+          if (-not (Test-Path $unity)) {
+            throw "未找到 Unity Editor：$unity。请设置仓库变量 UNITY_EDITOR_PATH。"
+          }
+
+          $logPath = Join-Path $env:GITHUB_WORKSPACE 'unity-export.log'
+          & $unity `
+            -batchmode -nographics -quit `
+            -projectPath "$env:GITHUB_WORKSPACE" `
+            -executeMethod QuickOpenSceneBuild.PackageExporter.Export `
+            -logFile "$logPath"
+
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path $logPath) { Get-Content $logPath -Tail 200 }
+            exit $LASTEXITCODE
+          }
+
+          $packagePath = Join-Path $env:QOS_OUTPUT_DIR "QuickOpenScene-$($env:QOS_VERSION).unitypackage"
+          if (-not (Test-Path $packagePath)) { throw "未生成 unitypackage：$packagePath" }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_PATH=$packagePath`n")
+          Write-Output "unitypackage 已生成：$packagePath"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: QuickOpenScene ${{ env.QOS_VERSION }}
+          body_path: ${{ env.RELEASE_NOTES_PATH }}
+          files: ${{ env.PACKAGE_PATH }}
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(env.QOS_VERSION, '-') }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

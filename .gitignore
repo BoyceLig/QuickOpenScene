@@ -60,3 +60,6 @@ sysinfo.txt
 crashlytics-build.properties
 
 .idea
+
+# Codely CLI local state and generated files
+.codely-cli/

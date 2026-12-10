@@ -178,38 +178,53 @@ namespace QuickOpenScene
         // 刷新场景信息
         public bool Refresh()
         {
-            string fullPath = Path.Combine(Application.dataPath, scenePath);
-            if (File.Exists(fullPath))
+            // 优先按 GUID 找回：场景被重命名或移动后，路径会变但 GUID 不变。
+            if (!string.IsNullOrEmpty(sceneGUID))
             {
-                if (sceneGUID != AssetDatabase.AssetPathToGUID(scenePath))
+                string pathByGuid = AssetDatabase.GUIDToAssetPath(sceneGUID);
+                if (IsSceneAsset(pathByGuid))
                 {
-                    sceneGUID = AssetDatabase.AssetPathToGUID(scenePath);
-                    return true;
-                }
-            }
-            else
-            {
-                string newPath = AssetDatabase.GUIDToAssetPath(sceneGUID);
-                string extension = Path.GetExtension(newPath).ToLower();
-                if (extension == ".unity")
-                {
-                    if (scenePath != newPath || sceneName !=
-                        Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(newPath)))
+                    string nameByGuid = Path.GetFileNameWithoutExtension(pathByGuid);
+                    if (scenePath != pathByGuid || sceneName != nameByGuid)
                     {
-                        scenePath = newPath;
-                        sceneName = Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(newPath));
+                        scenePath = pathByGuid;
+                        sceneName = nameByGuid;
                         return true;
                     }
+
+                    return false;
+                }
+            }
+
+            // GUID 失效时按路径找回：资源被删除重建会分配新的 GUID。
+            if (!string.IsNullOrEmpty(scenePath) && scenePath.StartsWith("Assets", StringComparison.Ordinal) &&
+                IsSceneAsset(scenePath))
+            {
+                string guidByPath = AssetDatabase.AssetPathToGUID(scenePath);
+                string nameByPath = Path.GetFileNameWithoutExtension(scenePath);
+                if (!string.IsNullOrEmpty(guidByPath) && (sceneGUID != guidByPath || sceneName != nameByPath))
+                {
+                    sceneGUID = guidByPath;
+                    sceneName = nameByPath;
+                    return true;
                 }
             }
 
             return false;
         }
 
+        private static bool IsSceneAsset(string path)
+        {
+            return !string.IsNullOrEmpty(path) &&
+                   path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) &&
+                   AssetDatabase.LoadAssetAtPath<SceneAsset>(path) != null;
+        }
+
         // 比较场景信息，用于排序
         public int CompareTo(SceneConfigInfo other)
         {
-            return sceneName.CompareTo(other.sceneName);
+            if (other == null) return 1;
+            return string.Compare(sceneName, other.sceneName, StringComparison.Ordinal);
         }
     }
 }

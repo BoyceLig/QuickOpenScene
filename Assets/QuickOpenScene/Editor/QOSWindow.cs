@@ -1,6 +1,8 @@
-﻿using System;
+using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEditorInternal;
@@ -13,11 +15,125 @@ namespace QuickOpenScene
     {
         private readonly string[] _sortOptions = { "默认排序", "命名排序" };
         private ReorderableList _sceneBtn;
+        private static IList _boundSource;
+        private static SceneConfigInfo[] _boundView;
+        private static SceneConfigInfo[] _filteredSceneConfigInfos;
+        private static SceneConfigInfo[] _filteredSource;
+        private static string _filteredSearchText;
         private Vector2 _scrollViewPos;
         private readonly Vector2 _createWindowSize = new Vector2(260, 150);
-        private static readonly Vector2 QOSWindowMinSize = new Vector2(260, 200);
-        private GUIStyle _versionStyle, _btnStyle, _rightLabelStyle;
+        private static readonly Vector2 QOSWindowMinSize = new Vector2(320, 260);
+        private const float HeaderHeight = 56f;
+        private const float SearchHeight = 26f;
+        private const float ToolbarHeight = 26f;
+        private const float ListHeaderHeight = 22f;
+        private const float FooterHeight = 24f;
+        private const float SectionGap = 6f;
+
+        private static GUIStyle _titleStyle;
+        private static GUIStyle _subtitleStyle;
+        private static GUIStyle _countBadgeStyle;
+        private static GUIStyle _toolbarButtonStyle;
+        private static GUIStyle _toolbarIconButtonStyle;
+        private static GUIStyle _popupStyle;
+        private static GUIStyle _sectionLabelStyle;
+        private static GUIStyle _metaLabelStyle;
+        private static GUIStyle _sceneButtonStyle;
+        private static GUIStyle _emptyStateStyle;
+        private static GUIStyle _versionStyle;
+        private static GUIStyle _updateButtonStyle;
+        private static GUIContent _sceneIcon, _removeIcon, _plusIcon, _refreshIcon, _editIcon, _groupRemoveIcon;
+        private static readonly GUIContent _sceneButtonContent = new GUIContent();
         private static string _searchText = string.Empty;
+
+        private static void EnsureStyles()
+        {
+            if (_titleStyle != null) return;
+
+            _titleStyle = new GUIStyle(EditorStyles.label)
+            {
+                fontSize = 14,
+                alignment = TextAnchor.MiddleLeft
+            };
+
+            _subtitleStyle = new GUIStyle(EditorStyles.miniLabel)
+            {
+                alignment = TextAnchor.MiddleLeft
+            };
+
+            _countBadgeStyle = new GUIStyle(EditorStyles.miniLabel)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                padding = new RectOffset(8, 8, 3, 3)
+            };
+
+            _toolbarButtonStyle = new GUIStyle(EditorStyles.toolbarButton)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                padding = new RectOffset(8, 4, 3, 3)
+            };
+
+            _toolbarIconButtonStyle = new GUIStyle(_toolbarButtonStyle)
+            {
+                padding = new RectOffset(2, 2, 2, 2)
+            };
+
+            _popupStyle = new GUIStyle(EditorStyles.popup)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                padding = new RectOffset(8, 16, 0, 0),
+                contentOffset = Vector2.zero
+            };
+
+            _sectionLabelStyle = new GUIStyle(EditorStyles.label)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                padding = new RectOffset(0, 0, 0, 0),
+                contentOffset = Vector2.zero
+            };
+
+            _metaLabelStyle = new GUIStyle(EditorStyles.label)
+            {
+                alignment = TextAnchor.MiddleRight,
+                padding = new RectOffset(0, 0, 0, 0),
+                contentOffset = Vector2.zero
+            };
+
+            _sceneButtonStyle = new GUIStyle("button")
+            {
+                alignment = TextAnchor.MiddleLeft
+            };
+
+            _emptyStateStyle = new GUIStyle(EditorStyles.helpBox)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                wordWrap = true,
+                padding = new RectOffset(16, 16, 12, 12)
+            };
+
+            _versionStyle = new GUIStyle(EditorStyles.centeredGreyMiniLabel)
+            {
+                alignment = TextAnchor.MiddleCenter
+            };
+
+            _updateButtonStyle = new GUIStyle(_toolbarButtonStyle)
+            {
+                alignment = TextAnchor.MiddleCenter
+            };
+
+            _sceneIcon = CreateIcon("BuildSettings.SelectedIcon", "打开场景");
+            _removeIcon = CreateIcon("TreeEditor.Trash", "从当前分组移除该场景");
+            _plusIcon = CreateIcon("Toolbar Plus", "新建一个新的分组并跳转");
+            _refreshIcon = CreateIcon("Refresh", "根据绑定路径刷新组内场景");
+            _editIcon = CreateIcon("editicon.sml", "修改当前分组属性");
+            _groupRemoveIcon = CreateIcon("TreeEditor.Trash", "删除当前分组和组内场景数据");
+        }
+
+        private static GUIContent CreateIcon(string id, string tooltip)
+        {
+            var content = EditorGUIUtility.IconContent(id);
+            return new GUIContent(content == null ? null : content.image, tooltip);
+        }
 
         public void AddItemsToMenu(GenericMenu menu)
         {
@@ -43,21 +159,67 @@ namespace QuickOpenScene
             mainWindow.Show();
         }
 
+        private static SceneConfigInfo[] GetFilteredSceneConfigInfos(SceneConfigInfo[] source)
+        {
+            string searchText = _searchText ?? string.Empty;
+            if (_filteredSceneConfigInfos != null && ReferenceEquals(_filteredSource, source) &&
+                string.Equals(_filteredSearchText, searchText, StringComparison.Ordinal))
+            {
+                return _filteredSceneConfigInfos;
+            }
+
+            var filtered = new List<SceneConfigInfo>(source.Length);
+            for (int i = 0; i < source.Length; i++)
+            {
+                if (CheckSearchResults(source[i])) filtered.Add(source[i]);
+            }
+
+            _filteredSource = source;
+            _filteredSearchText = searchText;
+            _filteredSceneConfigInfos = filtered.ToArray();
+            return _filteredSceneConfigInfos;
+        }
+
         void ScenesPanelRefresh()
         {
-            if (_sceneBtn == null || _sceneBtn.count != GetSceneConfigInfos.Length ||
-                Event.current.commandName == "GroupIndexPanelChange")
+            SceneConfigInfo[] view = GetSceneConfigInfos;
+            bool searching = !string.IsNullOrEmpty(_searchText.Trim());
+            if (searching)
             {
-                _sceneBtn = Config.GroupIndexPanel == 0
-                    ? new ReorderableList(GetSceneConfigInfos, typeof(SceneConfigInfo))
-                    : new ReorderableList(SceneConfigData.sceneConfig.groupConfigs[Config.CurrGroupIndex].sceneInfos,
-                        typeof(SceneConfigInfo));
-
-                _sceneBtn.displayAdd = false;
-                _sceneBtn.displayRemove = false;
-                _sceneBtn.drawHeaderCallback = DrawHeaderCallback;
-                _sceneBtn.drawElementCallback = DrawElementCallback;
+                view = GetFilteredSceneConfigInfos(view);
             }
+
+            bool canDrag = !searching && Config.SortbyIndex == 0 && Config.GroupIndexPanel > 0;
+
+            // 拖拽需要可变的 List；数组只用于只读的排序视图
+            IList source = view;
+            if (canDrag)
+            {
+                var groups = SceneConfigData.sceneConfig.groupConfigs;
+                int index = Config.CurrGroupIndex;
+                if (index >= 0 && index < groups.Count) source = groups[index].sceneInfos;
+            }
+
+            if (_sceneBtn != null && ReferenceEquals(_boundView, view) && ReferenceEquals(_boundSource, source) &&
+                Event.current.commandName != "GroupIndexPanelChange")
+            {
+                return;
+            }
+
+            _boundView = view;
+            _boundSource = source;
+            _sceneBtn = new ReorderableList(source, typeof(SceneConfigInfo))
+            {
+                displayAdd = false,
+                displayRemove = false,
+                draggable = canDrag,
+                showDefaultBackground = false,
+                headerHeight = 22f,
+                footerHeight = 0f,
+                drawHeaderCallback = DrawHeaderCallback,
+                drawElementCallback = DrawElementCallback,
+                onChangedCallback = OnChangedCallback
+            };
         }
 
         void OnDestroy()
@@ -75,199 +237,364 @@ namespace QuickOpenScene
             SceneConfigManage.CheckSceneConfig();
         }
 
-        static void DrawHeaderCallback(Rect rect)
+        private static string CurrentGroupName
         {
-            GUI.Label(rect, new GUIContent(Config.GroupStr[Config.GroupIndexPanel] + "场景"));
+            get
+            {
+                string[] names = Config.GroupStr;
+                int index = Config.GroupIndexPanel;
+                return index > 0 && index < names.Length ? names[index] : (names.Length > 0 ? names[0] : "所有");
+            }
         }
 
-        private Rect _sceneRect, _removeRect;
+        private void DrawHeader(Rect rect)
+        {
+            GUI.Box(rect, GUIContent.none, EditorStyles.helpBox);
+
+            Rect titleRect = new Rect(rect.x + 14f, rect.y + 8f, Mathf.Max(40f, rect.width - 124f), 20f);
+            GUI.Label(titleRect, "快速打开场景", _titleStyle);
+
+            Rect subtitleRect = new Rect(rect.x + 14f, rect.y + 30f, Mathf.Max(40f, rect.width - 28f), 14f);
+            GUI.Label(subtitleRect, "QUICK OPEN SCENE  ·  选择场景快速切换", _subtitleStyle);
+
+            Rect badgeRect = new Rect(rect.xMax - 94f, rect.y + 17f, 80f, 22f);
+            GUI.Label(badgeRect, GetSceneConfigInfos.Length + " 个场景", _countBadgeStyle);
+        }
+
+        private static MethodInfo _toolbarSearchFieldMethod;
+
+        private static string DrawToolbarSearchField(Rect rect, string text)
+        {
+            if (_toolbarSearchFieldMethod == null)
+            {
+                _toolbarSearchFieldMethod = typeof(EditorGUI).GetMethod(
+                    "ToolbarSearchField",
+                    BindingFlags.NonPublic | BindingFlags.Static,
+                    null,
+                    new[] { typeof(Rect), typeof(string), typeof(bool) },
+                    null);
+            }
+
+            if (_toolbarSearchFieldMethod == null)
+            {
+                return EditorGUI.TextField(rect, text, EditorStyles.toolbarSearchField);
+            }
+
+            return (string)_toolbarSearchFieldMethod.Invoke(null, new object[] { rect, text, false });
+        }
+
+        private void DrawSearchBar(Rect rect)
+        {
+            _searchText = DrawToolbarSearchField(rect, _searchText);
+        }
+
+        private void DrawGroupToolbar(Rect rect)
+        {
+            var groups = SceneConfigData.sceneConfig.groupConfigs;
+            int groupIndex = Config.CurrGroupIndex;
+            bool canRefresh = Config.GroupIndexPanel == 0
+                ? groups.Exists(group => group.UseBindPath)
+                : groupIndex >= 0 && groupIndex < groups.Count && groups[groupIndex].UseBindPath;
+
+            const float buttonWidth = 28f;
+            const float gap = 4f;
+            const float popupHeight = 18f;
+            const float buttonHeight = 20f;
+            float centerY = rect.y + rect.height * 0.5f;
+            float popupY = centerY - popupHeight * 0.5f;
+            float buttonY = centerY - buttonHeight * 0.5f;
+            float x = rect.x;
+            GUI.Label(new Rect(x, popupY, 34f, popupHeight), "分组", _sectionLabelStyle);
+            x += 36f;
+
+            float popupWidth = Mathf.Max(50f,
+                rect.width - 36f - 4f * buttonWidth - 4f * gap);
+            EditorGUI.BeginChangeCheck();
+            {
+                Config.GroupIndexPanel = EditorGUI.Popup(new Rect(x, popupY, popupWidth, popupHeight),
+                    Config.GroupIndexPanel, Config.GroupStr, _popupStyle);
+                if (EditorGUI.EndChangeCheck())
+                {
+                    GUIUtility.ExitGUI();
+                }
+            }
+
+            x += popupWidth + gap;
+            if (IconButton(new Rect(x, buttonY, buttonWidth, buttonHeight), _plusIcon, true))
+                OpenCreateGroupWindow("Create");
+            x += buttonWidth + gap;
+
+            if (IconButton(new Rect(x, buttonY, buttonWidth, buttonHeight), _refreshIcon, canRefresh))
+                RefreshBoundGroups();
+            x += buttonWidth + gap;
+
+            if (IconButton(new Rect(x, buttonY, buttonWidth, buttonHeight), _editIcon,
+                    Config.GroupIndexPanel > 0))
+                OpenCreateGroupWindow("Rename");
+            x += buttonWidth + gap;
+
+            if (IconButton(new Rect(x, buttonY, buttonWidth, buttonHeight), _groupRemoveIcon,
+                    Config.GroupIndexPanel > 0 && groups.Count > 1))
+                DeleteCurrentGroup();
+        }
+
+        private static bool IconButton(Rect rect, GUIContent content, bool enabled)
+        {
+            EditorGUI.BeginDisabledGroup(!enabled);
+            bool clicked = GUI.Button(rect, content, _toolbarIconButtonStyle);
+            EditorGUI.EndDisabledGroup();
+            return clicked && Event.current.button == 0;
+        }
+
+        private void OpenCreateGroupWindow(string command)
+        {
+            var window = GetWindow<CreateGroupWindow>(true);
+            window.titleContent = new GUIContent(command == "Rename" ? CurrentGroupName + "分组属性" : "创建分组");
+            window.minSize = _createWindowSize;
+            window.maxSize = _createWindowSize;
+
+            Rect mainRect = position;
+            float x = mainRect.x + (mainRect.width - _createWindowSize.x) * 0.5f;
+            float y = mainRect.y + mainRect.height * 0.35f;
+            window.position = new Rect(x, y, _createWindowSize.x, _createWindowSize.y);
+            window.Show();
+            window.Focus();
+            window.SendEvent(EditorGUIUtility.CommandEvent(command));
+        }
+
+        private static void RefreshBoundGroups()
+        {
+            var groups = SceneConfigData.sceneConfig.groupConfigs;
+            if (groups.Count == 0) return;
+
+            try
+            {
+                int total = groups.Count;
+                for (int i = 0; i < total; i++)
+                {
+                    if (!groups[i].UseBindPath) continue;
+
+                    if (EditorUtility.DisplayCancelableProgressBar("刷新场景信息", groups[i].groupName,
+                            (float)(i + 1) / total))
+                    {
+                        return;
+                    }
+
+                    SceneConfigManage.RefreshCurrSceneConfigForPath(i);
+                }
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
+        }
+
+        private static void DeleteCurrentGroup()
+        {
+            var groups = SceneConfigData.sceneConfig.groupConfigs;
+            int removeIndex = Config.GroupIndexPanel - 1;
+            if (removeIndex < 0 || removeIndex >= groups.Count) return;
+
+            groups.RemoveAt(removeIndex);
+            Config.InvalidateGroupStr();
+            Config.GroupIndexPanel = Math.Min(removeIndex, groups.Count);
+            RefreshGetSceneConfigInfos();
+            SceneConfigData.instance.SaveDate();
+            GUIUtility.ExitGUI();
+        }
+
+        private void DrawSceneList(Rect rect)
+        {
+            GUI.Box(rect, GUIContent.none);
+
+            SceneConfigInfo[] view = _boundView ?? GetSceneConfigInfos;
+            if (view.Length == 0)
+            {
+                string message = string.IsNullOrEmpty(_searchText.Trim())
+                    ? "当前没有场景。拖拽 .unity 文件到窗口即可添加。"
+                    : "没有匹配的场景。试试其他关键词，或清空搜索。";
+                DrawEmptyState(rect, message);
+                return;
+            }
+
+            float contentHeight = _sceneBtn.headerHeight + view.Length * _sceneBtn.elementHeight;
+            Rect viewRect = new Rect(0f, 0f, Mathf.Max(1f, rect.width - 18f), contentHeight);
+            _scrollViewPos = GUI.BeginScrollView(rect, _scrollViewPos, viewRect);
+            _sceneBtn.DoList(new Rect(0f, 0f, viewRect.width, viewRect.height));
+            GUI.EndScrollView();
+        }
+
+        private void DrawListHeader(Rect rect)
+        {
+            int displayCount = _boundView != null ? _boundView.Length : 0;
+            const float controlHeight = 18f;
+            float controlY = rect.y + (rect.height - controlHeight) * 0.5f;
+            GUI.Label(new Rect(rect.x, controlY, 80f, controlHeight), "场景列表", _sectionLabelStyle);
+            GUI.Label(new Rect(rect.x + 84f, controlY, 60f, controlHeight),
+                displayCount + " 项", _metaLabelStyle);
+            GUI.Label(new Rect(rect.xMax - 124f, controlY, 28f, controlHeight), "排序", _sectionLabelStyle);
+            Config.SortbyIndex = EditorGUI.Popup(new Rect(rect.xMax - 90f, controlY, 90f, controlHeight),
+                Config.SortbyIndex, _sortOptions, _popupStyle);
+        }
+
+        private static void DrawEmptyState(Rect rect, string message)
+        {
+            GUI.Label(rect, message, _emptyStateStyle);
+        }
+
+        private static void DrawHeaderCallback(Rect rect)
+        {
+            string name = CurrentGroupName;
+            Rect labelRect = new Rect(rect.x + 8f, rect.y, Mathf.Max(40f, rect.width - 130f), rect.height);
+            GUI.Label(labelRect, new GUIContent(name), _sectionLabelStyle);
+
+            if (rect.width > 200f && _boundView != null)
+            {
+                Rect countRect = new Rect(rect.xMax - 112f, rect.y, 104f, rect.height);
+                GUI.Label(countRect, new GUIContent(_boundView.Length + " 项"), _metaLabelStyle);
+            }
+        }
 
         private void DrawElementCallback(Rect rect, int index, bool isActive, bool isFocused)
         {
-            rect.height -= 4;
-            rect.y += 2;
-
-            //GUIStyle初始化
-            _btnStyle = new GUIStyle("button");
-            _btnStyle.alignment = TextAnchor.MiddleLeft;
-
-            _sceneRect = new Rect(rect);
-            _removeRect = new Rect(rect);
-
-            _removeRect.width = 30;
-            _sceneRect.width = rect.width - _removeRect.width - 4;
-            _removeRect.position = new Vector2(_sceneRect.position.x + _sceneRect.width + 4, rect.y);
-
-
-            //场景按钮
-            if (SceneConfigData.sceneConfig.groupConfigs != null && SceneConfigData.sceneConfig.groupConfigs.Count > 0)
+            SceneConfigInfo info = null;
+            if (_boundSource != null && index >= 0 && index < _boundSource.Count)
             {
-                EditorGUILayout.BeginHorizontal();
+                info = _boundSource[index] as SceneConfigInfo;
+            }
 
-                //名称检索(搜索框为空或者搜索名称包含)
-                isActive = !CheckSearchResults(GetSceneConfigInfos[index]);
-                EditorGUI.BeginDisabledGroup(isActive);
+            if (info == null) return;
+
+            Rect buttonRect = new Rect(rect.x, rect.y, rect.width - 34f, rect.height);
+            Rect removeRect = new Rect(rect.xMax - 30f, rect.y, 30f, rect.height);
+
+            _sceneButtonContent.text = info.sceneName;
+            _sceneButtonContent.image = _sceneIcon.image;
+            _sceneButtonContent.tooltip = info.scenePath;
+
+            if (GUI.Button(buttonRect, _sceneButtonContent, _sceneButtonStyle))
+            {
+                if (info.Refresh())
                 {
-                    if (!isActive && _searchText.Trim() != string.Empty)
-                    {
-                        _btnStyle.normal.textColor = Color.green;
-                    }
+                    SceneConfigData.instance.SaveDate();
+                    RefreshGetSceneConfigInfos();
+                }
 
-                    if (GUI.Button(_sceneRect,
-                            new GUIContent("  " + GetSceneConfigInfos[index].sceneName,
-                                EditorGUIUtility.IconContent("BuildSettings.SelectedIcon").image), _btnStyle))
-                    {
-                        if (GetSceneConfigInfos[index].Refresh())
+                switch (Event.current.button)
+                {
+                    case 0:
+                        if (IsSceneValid(info) || TryRefreshSceneInfo(info))
                         {
-                            SceneConfigData.instance.SaveDate();
-                        }
-
-                        switch (Event.current.button)
-                        {
-                            //左键点击打开场景
-                            case 0:
+                            bool alreadyOpen = false;
+                            for (int i = 0; i < SceneManager.sceneCount; i++)
                             {
-                                var sceneInfo = GetSceneConfigInfos[index];
-                                if (IsSceneValid(sceneInfo) || TryRefreshSceneInfo(sceneInfo))
+                                if (SceneManager.GetSceneAt(i).path == info.scenePath)
                                 {
-                                    //要打开的场景是否是当前已经打开的场景
-                                    var s = false;
-                                    for (var i = 0; i < SceneManager.sceneCount; i++)
-                                    {
-                                        if (SceneManager.GetSceneAt(i).path == sceneInfo.scenePath)
-                                        {
-                                            s = true;
-                                            break;
-                                        }
-                                    }
-
-                                    if (!s)
-                                    {
-                                        OpenScene(sceneInfo.scenePath);
-                                    }
+                                    alreadyOpen = true;
+                                    break;
                                 }
-                                else
-                                {
-                                    SceneLostDisplayDialog(index);
-                                }
-
-                                break;
                             }
-                            //右键点击弹出菜单
-                            case 1:
-                            {
-                                var currIndex = index;
-                                var menu = new GenericMenu();
-                                menu.AddItem(new GUIContent("复制场景名字"), false,
-                                    () => { GUIUtility.systemCopyBuffer = GetSceneConfigInfos[currIndex].sceneName; });
-                                menu.AddItem(new GUIContent("复制场景路径"), false,
-                                    () => { GUIUtility.systemCopyBuffer = GetSceneConfigInfos[currIndex].scenePath; });
-                                menu.AddItem(new GUIContent("添加到当前场景"), false, () =>
-                                {
-                                    if (File.Exists(GetSceneConfigInfos[currIndex].scenePath))
-                                    {
-                                        EditorSceneManager.OpenScene(GetSceneConfigInfos[currIndex].scenePath,
-                                            OpenSceneMode.Additive);
-                                    }
-                                    else
-                                    {
-                                        SceneLostDisplayDialog(currIndex);
-                                    }
-                                });
-                                menu.AddItem(new GUIContent("跳转到当前场景"), false, () =>
-                                {
-                                    var scene = AssetDatabase.LoadAssetAtPath<SceneAsset>(
-                                        GetSceneConfigInfos[currIndex].scenePath);
-                                    if (scene != null)
-                                    {
-                                        EditorUtility.FocusProjectWindow();
-                                        EditorGUIUtility.PingObject(scene);
-                                    }
-                                    else
-                                    {
-                                        SceneLostDisplayDialog(currIndex);
-                                    }
-                                });
-                                menu.AddItem(new GUIContent("删除当前场景"), false, () =>
-                                {
-                                    if (Config.GroupIndexPanel > 0)
-                                    {
-                                        SceneConfigManage.RemoveSceneInfo(Config.CurrGroupIndex,
-                                            GetSceneConfigInfos[currIndex]);
-                                    }
-                                    else
-                                    {
-                                        if (EditorUtility.DisplayDialog("删除警告",
-                                                $"当前显示的为所有分组，将删除所有分组内的{GetSceneConfigInfos[currIndex].sceneName}场景信息，是否删除？",
-                                                "删除数据", "取消"))
-                                        {
-                                            SceneConfigManage.RemoveSceneInfo(GetSceneConfigInfos[currIndex]);
-                                        }
-                                    }
-                                });
-                                if (Config.GroupIndexPanel > 0)
-                                {
-                                    for (int i = 0; i < SceneConfigData.sceneConfig.groupConfigs.Count; i++)
-                                    {
-                                        int currGroupIndex = i;
-                                        if (SceneConfigData.sceneConfig.groupConfigs[i].groupName != SceneConfigData
-                                                .sceneConfig.groupConfigs[Config.CurrGroupIndex].groupName)
-                                        {
-                                            menu.AddItem(
-                                                new GUIContent(
-                                                    $"复制场景到/{SceneConfigData.sceneConfig.groupConfigs[i].groupName} 分组"),
-                                                false,
-                                                () =>
-                                                {
-                                                    SceneConfigManage.AddScene(currGroupIndex,
-                                                        SceneConfigData.sceneConfig
-                                                            .groupConfigs[Config.CurrGroupIndex]
-                                                            .sceneInfos[currIndex]);
-                                                });
-                                        }
-                                    }
-                                }
 
-                                menu.ShowAsContext();
-                                break;
-                            }
-                        }
-                    }
-
-                    //删除场景按钮
-                    if (GUI.Button(_removeRect, EditorGUIUtility.IconContent("TreeEditor.Trash")) &&
-                        Event.current.button == 0)
-                    {
-                        if (Config.GroupIndexPanel == 0)
-                        {
-                            if (EditorUtility.DisplayDialog("删除警告",
-                                    $"当前显示的为所有分组，将删除所有分组内的{GetSceneConfigInfos[index].sceneName}场景信息，是否删除？", "删除数据",
-                                    "取消"))
-                            {
-                                SceneConfigManage.RemoveSceneInfo(GetSceneConfigInfos[index]);
-                            }
+                            if (!alreadyOpen) OpenScene(info.scenePath);
                         }
                         else
                         {
-                            SceneConfigManage.RemoveSceneInfo(Config.CurrGroupIndex, GetSceneConfigInfos[index]);
+                            SceneLostDisplayDialog(info);
                         }
 
-                        GUIUtility.ExitGUI();
-                    }
+                        break;
+                    case 1:
+                        ShowSceneContextMenu(index, info);
+                        break;
+                }
+            }
 
-                    EditorGUI.EndDisabledGroup();
+            if (GUI.Button(removeRect, _removeIcon) && Event.current.button == 0)
+            {
+                if (Config.GroupIndexPanel == 0)
+                {
+                    if (EditorUtility.DisplayDialog("删除警告",
+                            $"当前显示的为所有分组，将删除所有分组内的{info.sceneName}场景信息，是否删除？",
+                            "删除数据", "取消"))
+                    {
+                        SceneConfigManage.RemoveSceneInfo(info);
+                    }
+                }
+                else
+                {
+                    SceneConfigManage.RemoveSceneInfo(Config.CurrGroupIndex, info);
                 }
 
-                EditorGUILayout.EndHorizontal();
+                GUIUtility.ExitGUI();
             }
-            else
+        }
+
+        private static void ShowSceneContextMenu(int index, SceneConfigInfo info)
+        {
+            var groups = SceneConfigData.sceneConfig.groupConfigs;
+            int sourceGroup = Config.CurrGroupIndex;
+            var menu = new GenericMenu();
+            menu.AddItem(new GUIContent("复制场景名字"), false,
+                () => { GUIUtility.systemCopyBuffer = info.sceneName; });
+            menu.AddItem(new GUIContent("复制场景路径"), false,
+                () => { GUIUtility.systemCopyBuffer = info.scenePath; });
+            menu.AddItem(new GUIContent("添加到当前场景"), false, () =>
             {
-                GUILayout.Label("场景为空，请添加场景!");
+                if (File.Exists(info.scenePath))
+                {
+                    EditorSceneManager.OpenScene(info.scenePath, OpenSceneMode.Additive);
+                }
+                else
+                {
+                    SceneLostDisplayDialog(info);
+                }
+            });
+            menu.AddItem(new GUIContent("跳转到当前场景"), false, () =>
+            {
+                var scene = AssetDatabase.LoadAssetAtPath<SceneAsset>(info.scenePath);
+                if (scene != null)
+                {
+                    EditorUtility.FocusProjectWindow();
+                    EditorGUIUtility.PingObject(scene);
+                }
+                else
+                {
+                    SceneLostDisplayDialog(info);
+                }
+            });
+            menu.AddItem(new GUIContent("删除当前场景"), false, () =>
+            {
+                if (Config.GroupIndexPanel > 0)
+                {
+                    SceneConfigManage.RemoveSceneInfo(Config.CurrGroupIndex, info);
+                }
+                else if (EditorUtility.DisplayDialog("删除警告",
+                             $"当前显示的为所有分组，将删除所有分组内的{info.sceneName}场景信息，是否删除？",
+                             "删除数据", "取消"))
+                {
+                    SceneConfigManage.RemoveSceneInfo(info);
+                }
+            });
+
+            if (Config.GroupIndexPanel > 0 && sourceGroup >= 0 && sourceGroup < groups.Count)
+            {
+                for (int i = 0; i < groups.Count; i++)
+                {
+                    int destination = i;
+                    if (groups[i].groupName == groups[sourceGroup].groupName) continue;
+
+                    menu.AddItem(new GUIContent($"复制场景到/{groups[i].groupName} 分组"), false,
+                        () => { SceneConfigManage.AddScene(destination, info); });
+                }
             }
+
+            menu.ShowAsContext();
         }
 
         private static void OnChangedCallback(ReorderableList list)
         {
+            // 可拖拽时绑定的就是分组的真实 List，顺序已经写回数据
+            RefreshGetSceneConfigInfos();
             SceneConfigData.instance.SaveDate();
         }
 
@@ -276,6 +603,7 @@ namespace QuickOpenScene
             if (sceneInfo.Refresh())
             {
                 SceneConfigData.instance.SaveDate();
+                RefreshGetSceneConfigInfos();
             }
 
             return IsSceneValid(sceneInfo);
@@ -283,204 +611,104 @@ namespace QuickOpenScene
 
         private static bool IsSceneValid(SceneConfigInfo sceneInfo)
         {
-            var sceneAsset = AssetDatabase.LoadAssetAtPath<SceneAsset>(sceneInfo.scenePath);
-            return sceneAsset != null;
+            return sceneInfo != null && !string.IsNullOrEmpty(sceneInfo.scenePath) &&
+                   AssetDatabase.LoadAssetAtPath<SceneAsset>(sceneInfo.scenePath) != null;
         }
 
-        private void SceneLostDisplayDialog(int currIndex)
+        private static void SceneLostDisplayDialog(SceneConfigInfo info)
         {
+            if (info == null) return;
+
+            if (!EditorUtility.DisplayDialog("场景丢失", $"场景{info.sceneName}已丢失，是否删除？", "删除数据", "取消"))
             {
-                if (EditorUtility.DisplayDialog("场景丢失", $"场景{GetSceneConfigInfos[currIndex].sceneName}已丢失，是否删除？",
-                        "删除数据", "取消"))
+                return;
+            }
+
+            if (Config.GroupIndexPanel > 0)
+            {
+                SceneConfigManage.RemoveSceneInfo(Config.CurrGroupIndex, info);
+            }
+            else
+            {
+                SceneConfigManage.RemoveSceneInfo(info);
+            }
+        }
+
+        private void DrawFooter(Rect rect)
+        {
+            if (Config.NeedUpdate)
+            {
+                if (GUI.Button(rect, new GUIContent($"v{Config.currVersion} · 发现新版本，点击查看"),
+                        _updateButtonStyle))
                 {
-                    if (Config.GroupIndexPanel > 0)
-                    {
-                        SceneConfigManage.RemoveSceneInfo(Config.CurrGroupIndex, GetSceneConfigInfos[currIndex]);
-                    }
-                    else
-                    {
-                        SceneConfigManage.RemoveSceneInfo(GetSceneConfigInfos[currIndex]);
-                    }
+                    AboutWindow.OpenAbout();
                 }
+            }
+            else
+            {
+                GUI.Label(rect, $"v{Config.currVersion} · 已是最新版本", _versionStyle);
             }
         }
 
         void OnGUI()
         {
+            EnsureStyles();
             ScenesPanelRefresh();
-            _sceneBtn.draggable = Config.SortbyIndex == 1 || Config.GroupIndexPanel == 0 ? false : true;
-            _sceneBtn.onChangedCallback = OnChangedCallback;
-            //GUIStyle初始化
-            if (_versionStyle == null)
+
+            float width = position.width;
+            float y = 0f;
+
+            DrawHeader(new Rect(0f, y, width, HeaderHeight));
+            y += HeaderHeight + SectionGap;
+
+            DrawSearchBar(new Rect(8f, y, width - 16f, SearchHeight));
+            y += SearchHeight + SectionGap;
+
+            DrawGroupToolbar(new Rect(8f, y, width - 16f, ToolbarHeight));
+            y += ToolbarHeight + SectionGap;
+
+            DrawListHeader(new Rect(8f, y, width - 16f, ListHeaderHeight));
+            y += ListHeaderHeight;
+
+            float footerY = position.height - FooterHeight - 2f;
+            float listHeight = Mathf.Max(80f, footerY - 4f - y);
+            DrawSceneList(new Rect(8f, y, width - 16f, listHeight));
+            DrawFooter(new Rect(0f, footerY, width, FooterHeight));
+
+            HandleSceneDragDrop();
+        }
+
+        private static bool IsUnityScenePath(string path)
+        {
+            return !string.IsNullOrEmpty(path) &&
+                   Path.GetExtension(path).Equals(".unity", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsValidSceneDrag()
+        {
+            string[] paths = DragAndDrop.paths;
+            return paths != null && paths.Length > 0 && IsUnityScenePath(paths[0]);
+        }
+
+        private static void HandleSceneDragDrop()
+        {
+            string[] paths = DragAndDrop.paths;
+            if (Event.current.type == EventType.DragUpdated)
             {
-                _versionStyle = new GUIStyle(EditorStyles.centeredGreyMiniLabel);
-                _versionStyle.normal.textColor = Color.red;
-                _versionStyle.hover.textColor = Color.white;
-                _versionStyle.active.textColor = Color.gray;
-            }
-
-
-            _rightLabelStyle = new GUIStyle(EditorStyles.label);
-            _rightLabelStyle.border.top = 3;
-
-
-            //名称检索
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Label("名称搜索：", GUILayout.ExpandWidth(false));
-            _searchText = EditorGUILayout.TextField(_searchText);
-            if (GUILayout.Button("清空", GUILayout.ExpandWidth(false)))
-            {
-                _searchText = string.Empty;
-            }
-
-            EditorGUILayout.EndHorizontal();
-
-
-            //场景计数，排序方式
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Label("当前场景数量：" + GetSceneConfigInfos.Length, GUILayout.ExpandWidth(false));
-            GUILayout.FlexibleSpace();
-            GUILayout.Label("排序方式：", _rightLabelStyle, GUILayout.ExpandWidth(false));
-            Config.SortbyIndex = EditorGUILayout.Popup(Config.SortbyIndex, _sortOptions, GUILayout.ExpandWidth(false),
-                GUILayout.Width(70));
-            EditorGUILayout.EndHorizontal();
-
-
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Label("分组：", GUILayout.ExpandWidth(false));
-            EditorGUI.BeginChangeCheck();
-            {
-                Config.GroupIndexPanel =
-                    EditorGUILayout.Popup(Config.GroupIndexPanel, Config.GroupStr, GUILayout.ExpandWidth(true));
-                if (EditorGUI.EndChangeCheck())
+                if (IsValidSceneDrag())
                 {
-                    GUIUtility.ExitGUI();
+                    DragAndDrop.visualMode = DragAndDropVisualMode.Generic;
                 }
             }
-            //新建分组按钮
-            if (GUILayout.Button(new GUIContent(EditorGUIUtility.IconContent("Toolbar Plus").image, "新建一个新的分组并跳转"),
-                    GUILayout.ExpandWidth(false)) && Event.current.button == 0)
+            else if (Event.current.type == EventType.DragPerform && paths != null && paths.Length > 0)
             {
-                CreateGroupWindow window = GetWindow<CreateGroupWindow>(true);
-                window.SendEvent(EditorGUIUtility.CommandEvent("Create"));
-                window.titleContent = new GUIContent("创建分组");
-                window.minSize = _createWindowSize;
-                window.maxSize = _createWindowSize;
-                Rect mainRect = GetWindow<QOSWindow>().position;
-                window.position =
-                    new Rect(mainRect.position + mainRect.size / 2 - new Vector2(window.position.size.x / 2, 0),
-                        window.minSize);
-                window.Show();
-                window.Focus();
-            }
-
-            //根据路径刷新场景信息
-            EditorGUI.BeginDisabledGroup(!SceneConfigData.sceneConfig.groupConfigs[Config.CurrGroupIndex].UseBindPath);
-            {
-                if (GUILayout.Button(new GUIContent(EditorGUIUtility.IconContent("Refresh").image, "更新分组内绑定路径的场景"),
-                        GUILayout.ExpandWidth(false)) && Event.current.button == 0)
+                foreach (var path in paths)
                 {
-                    if (Config.GroupIndexPanel == 0)
-                    {
-                        for (int i = 0; i < SceneConfigData.sceneConfig.groupConfigs.Count; i++)
-                        {
-                            if (EditorUtility.DisplayCancelableProgressBar("刷新场景信息",
-                                    SceneConfigData.sceneConfig.groupConfigs[i].groupName,
-                                    i / SceneConfigData.sceneConfig.groupConfigs.Count - 1))
-                            {
-                                EditorUtility.ClearProgressBar();
-                                return;
-                            }
-
-                            SceneConfigManage.RefreshCurrSceneConfigForPath(i);
-                        }
-                    }
-                    else
-                    {
-                        SceneConfigManage.RefreshCurrSceneConfigForPath(Config.CurrGroupIndex);
-                    }
-
-                    EditorUtility.ClearProgressBar();
-                }
-            }
-            EditorGUI.EndDisabledGroup();
-
-            EditorGUI.BeginDisabledGroup(Config.GroupIndexPanel == 0);
-            {
-                //重命名
-                if (GUILayout.Button(new GUIContent(EditorGUIUtility.IconContent("editicon.sml").image, "修改分组属性"),
-                        GUILayout.ExpandWidth(false)) && Event.current.button == 0)
-                {
-                    CreateGroupWindow window = GetWindow<CreateGroupWindow>(true);
-                    window.titleContent = new GUIContent(Config.GroupStr[Config.GroupIndexPanel] + "分组属性");
-                    window.minSize = _createWindowSize;
-                    window.maxSize = _createWindowSize;
-                    Rect mainRect = GetWindow<QOSWindow>().position;
-                    window.position =
-                        new Rect(mainRect.position + mainRect.size / 2 - new Vector2(window.position.size.x / 2, 0),
-                            window.minSize);
-                    window.Show();
-                    window.Focus();
-                    window.SendEvent(EditorGUIUtility.CommandEvent("Rename"));
+                    if (!IsUnityScenePath(path)) continue;
+                    SceneConfigManage.AddScene(Config.CurrGroupIndex, path, SceneConfigInfoType.scenePath, false);
                 }
 
-                EditorGUI.BeginDisabledGroup(SceneConfigData.sceneConfig.groupConfigs.Count == 1);
-                {
-                    //删除分组
-                    if (GUILayout.Button(
-                            new GUIContent(EditorGUIUtility.IconContent("TreeEditor.Trash").image, "删除当前分组和当前分组内的场景数据"),
-                            GUILayout.ExpandWidth(false)) && Event.current.button == 0)
-                    {
-                        Config.GroupIndexPanel -= 1;
-                        SceneConfigData.sceneConfig.groupConfigs.RemoveAt(Config.GroupIndexPanel);
-                        SceneConfigData.instance.SaveDate();
-                        GUIUtility.ExitGUI();
-                    }
-
-                    EditorGUI.EndDisabledGroup();
-                }
-                EditorGUI.EndDisabledGroup();
-            }
-            EditorGUILayout.EndHorizontal();
-
-
-            _scrollViewPos = GUILayout.BeginScrollView(_scrollViewPos);
-            _sceneBtn.DoLayoutList();
-            GUILayout.EndScrollView();
-
-
-            //如果鼠标正在拖拽中，并且为unity文件
-            if (Event.current.type == EventType.DragUpdated &&
-                Path.GetExtension(DragAndDrop.paths[0]).Contains(".unity"))
-            {
-                //改变鼠标的外表
-                DragAndDrop.visualMode = DragAndDropVisualMode.Generic;
-            }
-            else if (Event.current.type == EventType.DragPerform)
-            {
-                if (DragAndDrop.paths != null && DragAndDrop.paths.Length > 0)
-                {
-                    foreach (var path in DragAndDrop.paths)
-                    {
-                        SceneConfigManage.AddScene(Config.CurrGroupIndex, path, SceneConfigInfoType.scenePath);
-                    }
-                }
-            }
-
-            GUILayout.FlexibleSpace();
-
-            if (Config.NeedUpdate)
-            {
-                if (GUILayout.Button($"Version: {Config.currVersion}（需要更新）", _versionStyle))
-                {
-                    AboutWindow.OpenAbout();
-                }
-
-                Repaint();
-            }
-            else
-            {
-                EditorGUILayout.LabelField($"Version: {Config.currVersion}（最新版）", EditorStyles.centeredGreyMiniLabel);
+                SceneConfigData.instance.SaveDate();
             }
         }
 
@@ -488,22 +716,16 @@ namespace QuickOpenScene
         /// 匹配搜索结果是否包含字符
         /// </summary>
         /// <param name="sceneConfigInfo">当前的数据</param>
-        /// <returns>如果匹配则返回false，如果不匹则返回true</returns>
+        /// <returns>如果匹配则返回true，不匹配则返回false</returns>
         private static bool CheckSearchResults(SceneConfigInfo sceneConfigInfo)
         {
-            string[] allSearchText;
-            if (_searchText.Contains(" "))
-            {
-                allSearchText = _searchText.Split(' ');
-            }
-            else
-            {
-                allSearchText = new[] { _searchText };
-            }
+            if (sceneConfigInfo == null || string.IsNullOrEmpty(sceneConfigInfo.sceneName)) return false;
+            if (string.IsNullOrEmpty(_searchText)) return true;
 
+            string[] allSearchText = _searchText.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (var item in allSearchText)
             {
-                if (!sceneConfigInfo.sceneName.ToLower().Contains(item.ToLower()))
+                if (sceneConfigInfo.sceneName.IndexOf(item, StringComparison.OrdinalIgnoreCase) < 0)
                 {
                     return false;
                 }
@@ -533,86 +755,59 @@ namespace QuickOpenScene
         }
 
         private static SceneConfigInfo[] _tempSceneConfigInfos;
-        private static bool _isGet;
-        private static bool _isSort;
 
         /// <summary>
-        /// 场景排序
+        /// 场景排序（结果缓存，数据变更后由 RefreshGetSceneConfigInfos 失效）
         /// </summary>
-        /// <returns>排序后结果</returns>
         SceneConfigInfo[] GetSceneConfigInfos
         {
             get
             {
-                var tempList = new List<SceneConfigInfo>();
-                if (!_isGet)
-                {
-                    if (Config.GroupIndexPanel == 0)
-                    {
-                        for (int i = 0; i < SceneConfigData.sceneConfig.groupConfigs.Count; i++)
-                        {
-                            for (int j = 0; j < SceneConfigData.sceneConfig.groupConfigs[i].sceneInfos.Count; j++)
-                            {
-                                tempList.Add(SceneConfigData.sceneConfig.groupConfigs[i].sceneInfos[j]);
-                            }
-                        }
+                if (_tempSceneConfigInfos != null) return _tempSceneConfigInfos;
 
-                        _tempSceneConfigInfos = tempList.ToArray();
-                    }
-                    else
+                var groups = SceneConfigData.sceneConfig.groupConfigs;
+                if (Config.GroupIndexPanel == 0)
+                {
+                    int count = 0;
+                    for (int i = 0; i < groups.Count; i++)
                     {
-                        if (_tempSceneConfigInfos != null && _tempSceneConfigInfos != SceneConfigData.sceneConfig
-                                .groupConfigs[Config.CurrGroupIndex]
-                                .sceneInfos.ToArray())
-                        {
-                            _tempSceneConfigInfos = SceneConfigData.sceneConfig.groupConfigs[Config.CurrGroupIndex]
-                                .sceneInfos.ToArray();
-                        }
+                        count += groups[i].sceneInfos.Count;
                     }
 
-                    _isGet = true;
-                }
+                    var all = new List<SceneConfigInfo>(count);
+                    for (int i = 0; i < groups.Count; i++)
+                    {
+                        all.AddRange(groups[i].sceneInfos);
+                    }
 
-                switch (Config.SortbyIndex)
+                    _tempSceneConfigInfos = all.ToArray();
+                }
+                else
                 {
-                    //默认排序
-                    case 0:
-                        _isSort = false;
-                        if (Config.GroupIndexPanel > 0)
-                        {
-                            return SceneConfigData.sceneConfig.groupConfigs[Config.CurrGroupIndex].sceneInfos.ToArray();
-                        }
-                        else
-                        {
-                            return _tempSceneConfigInfos;
-                        }
-                    case 1:
-                        if (!_isSort)
-                        {
-                            if (_tempSceneConfigInfos != null)
-                            {
-                                Array.Sort(_tempSceneConfigInfos);
-                            }
-                        }
-
-                        _isSort = true;
-                        return _tempSceneConfigInfos;
-                    default:
-                        goto case 0;
+                    int index = Config.CurrGroupIndex;
+                    _tempSceneConfigInfos = index >= 0 && index < groups.Count
+                        ? groups[index].sceneInfos.ToArray()
+                        : new SceneConfigInfo[0];
                 }
+
+                if (Config.SortbyIndex == 1 && _tempSceneConfigInfos.Length > 1)
+                {
+                    Array.Sort(_tempSceneConfigInfos);
+                }
+
+                return _tempSceneConfigInfos;
             }
-
-            set => _tempSceneConfigInfos = value;
         }
-
 
         /// <summary>
         /// 标记重新获取数据
         /// </summary>
         public static void RefreshGetSceneConfigInfos()
         {
-            _isGet = false; // 标记需要重新获取数据
-            _isSort = false;
+            _tempSceneConfigInfos = null;
+            _filteredSceneConfigInfos = null;
+            _filteredSource = null;
+            _filteredSearchText = null;
         }
     }
 }

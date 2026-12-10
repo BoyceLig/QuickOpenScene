@@ -8,61 +8,79 @@ namespace QuickOpenScene
 {
     public class GetVersionInformation : Config
     {
-        UnityWebRequest request;
         public void GetJson(bool displayUpdateMessage = false)
         {
-            StartBackgroundTask(StartRequest(URL.githubLatestAPI, () =>
+            StartBackgroundTask(StartRequest(URL.githubLatestAPI, response =>
             {
-                if (!request.downloadHandler.text.Contains("message"))
+                string text = response.downloadHandler != null ? response.downloadHandler.text : string.Empty;
+                GithubJsonData temp;
+                try
                 {
-                    var temp = JsonUtility.FromJson<GithubJsonData>(request.downloadHandler.text);
-                    if (temp != null)
-                    {
-                        LatestVersion = temp.tag_name;
-                        LatestDownloadURL = temp.assets[0].browser_download_url;
-                        VersionIsDown = true;
-                        UpdateTime = DateTime.Now;
-                        if (displayUpdateMessage)
-                        {
-                            Debug.Log($"检查完成，当前版本：{currVersion} ,最新版本：{LatestVersion} ，{(NeedUpdate ? "需要更新,可自行选择更新。" : "不需要更新。")}");
-                            //Debug.Log($"预计{UnixToDateTime(long.Parse(request.GetResponseHeader("x-ratelimit-reset")))} 重置请求次数为5000次。当前请求次数剩余：{request.GetResponseHeader("x-ratelimit-remaining")}次");
-                        }
-                    }
+                    temp = JsonUtility.FromJson<GithubJsonData>(text);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("QuickOpenScene 版本信息解析失败: " + ex.Message);
+                    return;
+                }
+
+                if (temp == null || string.IsNullOrEmpty(temp.tag_name) || temp.assets == null ||
+                    temp.assets.Length == 0 || string.IsNullOrEmpty(temp.assets[0].browser_download_url))
+                {
+                    Debug.LogWarning("QuickOpenScene 版本信息格式异常，已跳过本次更新");
+                    return;
+                }
+
+                LatestVersion = temp.tag_name;
+                LatestDownloadURL = temp.assets[0].browser_download_url;
+                VersionIsDown = true;
+                UpdateTime = DateTime.Now;
+                if (displayUpdateMessage)
+                {
+                    Debug.Log($"检查完成，当前版本：{currVersion} ,最新版本：{LatestVersion} ，{(NeedUpdate ? "需要更新,可自行选择更新。" : "不需要更新。")}");
                 }
             }));
         }
 
         public void GetOnlineLog()
         {
-            StartBackgroundTask(StartRequest(URL.githubChangeLog, () =>
+            StartBackgroundTask(StartRequest(URL.githubChangeLog, response =>
             {
-                ChangeLogIsDown =true;
-                LogText = request.downloadHandler.text;
+                ChangeLogIsDown = true;
+                LogText = response.downloadHandler != null ? response.downloadHandler.text : string.Empty;
             }));
         }
 
-        IEnumerator StartRequest(string url, Action action = null)
+        IEnumerator StartRequest(string url, Action<UnityWebRequest> action = null)
         {
-            var uri = new Uri(url);
-            request = UnityWebRequest.Get(uri);
-            //request.SetRequestHeader("Authorization", "token " + GetHead()); 
-            yield return request.SendWebRequest();
+            UnityWebRequest request = null;
+            try
+            {
+                request = UnityWebRequest.Get(new Uri(url));
+                yield return request.SendWebRequest();
 
-            if (request.result == UnityWebRequest.Result.ProtocolError || request.result == UnityWebRequest.Result.ConnectionError)
-            {
-                Debug.Log(request.error);
-            }
-            else
-            {
+                // 这里的迭代器由 EditorApplication.update 手动驱动，
+                // SendWebRequest 的 YieldInstruction 不会被 Unity 自动等待。
                 while (!request.isDone)
                 {
                     yield return null;
                 }
 
+                if (request.result == UnityWebRequest.Result.ProtocolError ||
+                    request.result == UnityWebRequest.Result.ConnectionError)
+                {
+                    Debug.LogWarning("QuickOpenScene 网络请求失败: " + request.error);
+                    yield break;
+                }
+
                 if (action != null)
                 {
-                    action();
+                    action(request);
                 }
+            }
+            finally
+            {
+                if (request != null) request.Dispose();
             }
         }
 

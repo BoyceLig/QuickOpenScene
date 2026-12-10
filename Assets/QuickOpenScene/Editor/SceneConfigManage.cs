@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -12,32 +13,35 @@ namespace QuickOpenScene
         static void AddCurrSceneConfig()
         {
             CheckSceneConfig();
-            //已选择的guids
             string[] guids = Selection.assetGUIDs;
-            List<string> direPaths = new List<string>();
+            if (guids == null || guids.Length == 0) return;
+
+            var direPaths = new List<string>();
             foreach (var guid in guids)
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (string.IsNullOrEmpty(path)) continue;
+
                 if (Directory.Exists(path))
                 {
                     direPaths.Add(path);
                 }
-                else
+                else if (Path.GetExtension(path).Equals(".unity", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (Path.GetExtension(path).Contains(".unity"))
-                    {
-                        AddScene(Config.CurrGroupIndex, path, SceneConfigInfoType.scenePath);
-                    }
+                    AddScene(Config.CurrGroupIndex, path, SceneConfigInfoType.scenePath, false);
                 }
             }
 
-            //查找路径内的所有场景文件
-            string[] sceneGuids = AssetDatabase.FindAssets("t:Scene", direPaths.ToArray());
-
-            foreach (var sceneGuid in sceneGuids)
+            // 没有选中目录时不要退化成全库搜索
+            if (direPaths.Count > 0)
             {
-                AddScene(Config.CurrGroupIndex, sceneGuid, SceneConfigInfoType.sceneGUID);
+                foreach (var sceneGuid in AssetDatabase.FindAssets("t:Scene", direPaths.ToArray()))
+                {
+                    AddScene(Config.CurrGroupIndex, sceneGuid, SceneConfigInfoType.sceneGUID, false);
+                }
             }
+
+            SceneConfigData.instance.SaveDate();
         }
 
         [MenuItem(Config.MenuPath.addGroupFromScene)]
@@ -49,60 +53,73 @@ namespace QuickOpenScene
                 return;
             }
 
-            for (int i = 0; i < guids.Length; i++)
+            try
             {
-                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
-                string name = Path.GetFileNameWithoutExtension(path);
-                if (EditorUtility.DisplayCancelableProgressBar("通过路径添加分组", "添加分组 " + name, i / guids.Length - 1))
+                for (int i = 0; i < guids.Length; i++)
                 {
-                    return;
-                }
-
-                if (Directory.Exists(path))
-                {
-                    for (int j = 0; j < SceneConfigData.sceneConfig.groupConfigs.Count; j++)
+                    if (EditorUtility.DisplayCancelableProgressBar("通过路径添加分组",
+                            $"添加分组 {i + 1}/{guids.Length}", (float)(i + 1) / guids.Length))
                     {
-                        //检查所选目录是否已经有了当前分组
-                        if (SceneConfigData.sceneConfig.groupConfigs[j].groupName == name)
-                        {
-                            switch (EditorUtility.DisplayDialogComplex("重名", "当前目录分组命名重复，覆盖还是新建？", "覆盖", "跳过", "新建"))
-                            {
-                                //覆盖
-                                case 0:
-                                    SceneConfigData.sceneConfig.groupConfigs[j].UseBindPath = true;
-                                    SceneConfigData.sceneConfig.groupConfigs[j].Path = path;
-                                    SceneConfigData.sceneConfig.groupConfigs[j].RefreshType = GroupConfigInfo.Type.Sync;
-                                    Config.GroupIndexPanel = j + 1;
-                                    RefreshCurrSceneConfigForPath(j);
-                                    break;
-                                //跳过
-                                case 1:
-                                    Config.GroupIndexPanel = j + 1;
-                                    break;
-                                //新建
-                                case 2:
-                                    SceneConfigData.sceneConfig.groupConfigs.Add(
-                                        new GroupConfigInfo(CreateGroupWindow.NameAdd(name), true,
-                                            GroupConfigInfo.Type.Sync, path, new List<SceneConfigInfo>()));
-                                    Config.GroupIndexPanel = SceneConfigData.sceneConfig.groupConfigs.Count;
-                                    RefreshCurrSceneConfigForPath(SceneConfigData.sceneConfig.groupConfigs.Count - 1);
-                                    break;
-                            }
+                        return;
+                    }
 
+                    string path = AssetDatabase.GUIDToAssetPath(guids[i]);
+                    if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) continue;
+
+                    string name = Path.GetFileNameWithoutExtension(path);
+                    var groups = SceneConfigData.sceneConfig.groupConfigs;
+                    int existing = -1;
+                    for (int j = 0; j < groups.Count; j++)
+                    {
+                        if (groups[j].groupName == name)
+                        {
+                            existing = j;
                             break;
                         }
                     }
 
-                    //新建
-                    SceneConfigData.sceneConfig.groupConfigs.Add(new GroupConfigInfo(name, true,
-                        GroupConfigInfo.Type.Sync, path, new List<SceneConfigInfo>()));
-                    Config.GroupIndexPanel = SceneConfigData.sceneConfig.groupConfigs.Count;
-                    RefreshCurrSceneConfigForPath(SceneConfigData.sceneConfig.groupConfigs.Count - 1);
-                }
-            }
+                    int targetIndex;
+                    if (existing >= 0)
+                    {
+                        // 已处理同名分组时不能再继续无条件新建
+                        switch (EditorUtility.DisplayDialogComplex("重名", "当前目录分组命名重复，覆盖还是新建？", "覆盖", "跳过", "新建"))
+                        {
+                            case 0: // 覆盖
+                                groups[existing].UseBindPath = true;
+                                groups[existing].Path = path;
+                                groups[existing].RefreshType = GroupConfigInfo.Type.Sync;
+                                targetIndex = existing;
+                                break;
+                            case 1: // 跳过
+                                Config.GroupIndexPanel = existing + 1;
+                                continue;
+                            default: // 新建
+                                name = CreateGroupWindow.NameAdd(name);
+                                groups.Add(new GroupConfigInfo(name, true, GroupConfigInfo.Type.Sync, path,
+                                    new List<SceneConfigInfo>()));
+                                targetIndex = groups.Count - 1;
+                                break;
+                        }
+                    }
+                    else
+                    {
+                        groups.Add(new GroupConfigInfo(name, true, GroupConfigInfo.Type.Sync, path,
+                            new List<SceneConfigInfo>()));
+                        targetIndex = groups.Count - 1;
+                    }
 
-            EditorUtility.ClearProgressBar();
-            Debug.Log("通过路径创建完成");
+                    Config.InvalidateGroupStr();
+                    Config.GroupIndexPanel = targetIndex + 1;
+                    RefreshCurrSceneConfigForPath(targetIndex);
+                }
+
+                SceneConfigData.instance.SaveDate();
+                Debug.Log("通过路径创建完成");
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
         }
 
         /// <summary>
@@ -111,37 +128,49 @@ namespace QuickOpenScene
         /// <param name="currGroupIndex"></param>
         public static void RefreshCurrSceneConfigForPath(int currGroupIndex)
         {
-            GroupConfigInfo currGroupConfig = SceneConfigData.sceneConfig.groupConfigs[currGroupIndex];
+            var groups = SceneConfigData.sceneConfig.groupConfigs;
+            if (currGroupIndex < 0 || currGroupIndex >= groups.Count) return;
+
+            GroupConfigInfo currGroupConfig = groups[currGroupIndex];
             string path = currGroupConfig.Path;
 
             //增加路径判断，防止路径变更后路径不匹配
-            if (path == string.Empty)
+            if (string.IsNullOrEmpty(path))
             {
                 Debug.LogError("路径为空");
                 return;
             }
-            else if (!Directory.Exists(path))
+
+            if (!Directory.Exists(path))
             {
                 Debug.LogError("路径不存在，请重新设置");
                 return;
             }
 
             //查找路径内的所有场景文件
-            string[] sceneGuids = AssetDatabase.FindAssets("t:Scene", new string[] { path });
-
+            string[] sceneGuids = AssetDatabase.FindAssets("t:Scene", new[] { path });
             if (sceneGuids == null || sceneGuids.Length == 0)
             {
                 return;
             }
 
-            if (currGroupConfig.RefreshType == GroupConfigInfo.Type.Sync)
+            bool changed = false;
+            if (currGroupConfig.RefreshType == GroupConfigInfo.Type.Sync && currGroupConfig.sceneInfos.Count > 0)
             {
                 currGroupConfig.sceneInfos.Clear();
+                changed = true;
             }
 
+            int countBeforeAdd = currGroupConfig.sceneInfos.Count;
             foreach (var sceneGuid in sceneGuids)
             {
-                AddScene(currGroupIndex, sceneGuid, SceneConfigInfoType.sceneGUID);
+                AddScene(currGroupIndex, sceneGuid, SceneConfigInfoType.sceneGUID, false);
+            }
+
+            if (changed || currGroupConfig.sceneInfos.Count != countBeforeAdd)
+            {
+                QOSWindow.RefreshGetSceneConfigInfos();
+                SceneConfigData.instance.SaveDate();
             }
         }
 
@@ -149,11 +178,12 @@ namespace QuickOpenScene
         static void AddAllSceneConfig()
         {
             CheckSceneConfig();
-            string[] guids = AssetDatabase.FindAssets("t:Scene");
-            foreach (var guid in guids)
+            foreach (var guid in AssetDatabase.FindAssets("t:Scene"))
             {
-                AddScene(Config.CurrGroupIndex, guid, SceneConfigInfoType.sceneGUID);
+                AddScene(Config.CurrGroupIndex, guid, SceneConfigInfoType.sceneGUID, false);
             }
+
+            SceneConfigData.instance.SaveDate();
         }
 
         /// <summary>
@@ -162,18 +192,22 @@ namespace QuickOpenScene
         /// <param name="groupIndex">分组数(不是面板的分组数)</param>
         /// <param name="info">路径或者guid</param>
         /// <param name="sceneConfigInfoType">info 的类型</param>
-        public static void AddScene(int groupIndex, string info, SceneConfigInfoType sceneConfigInfoType)
+        public static void AddScene(int groupIndex, string info, SceneConfigInfoType sceneConfigInfoType,
+            bool saveImmediately = true)
         {
-            if (SceneConfigData.sceneConfig.groupConfigs.Count <= groupIndex || string.IsNullOrEmpty(info)) return;
+            if (groupIndex < 0 || groupIndex >= SceneConfigData.sceneConfig.groupConfigs.Count ||
+                string.IsNullOrEmpty(info)) return;
 
-            var path = sceneConfigInfoType == SceneConfigInfoType.sceneGUID
+            string path = sceneConfigInfoType == SceneConfigInfoType.sceneGUID
                 ? AssetDatabase.GUIDToAssetPath(info)
                 : info;
-            if (File.Exists(path) && Path.GetExtension(path).Contains(".unity") && path.StartsWith("Assets"))
+            if (string.IsNullOrEmpty(path) || !path.StartsWith("Assets", StringComparison.Ordinal) ||
+                !Path.GetExtension(path).Equals(".unity", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
             {
-                var temp = new SceneConfigInfo(path, SceneConfigInfoType.scenePath);
-                AddScene(groupIndex, temp);
+                return;
             }
+
+            AddScene(groupIndex, new SceneConfigInfo(path, SceneConfigInfoType.scenePath), saveImmediately);
         }
 
         /// <summary>
@@ -181,29 +215,27 @@ namespace QuickOpenScene
         /// </summary>
         /// <param name="groupIndex">分组数(不是面板的分组数)</param>
         /// <param name="sceneConfigInfo">场景数据</param>
-        public static void AddScene(int groupIndex, SceneConfigInfo sceneConfigInfo)
+        public static void AddScene(int groupIndex, SceneConfigInfo sceneConfigInfo, bool saveImmediately = true)
         {
-            if (SceneConfigData.sceneConfig.groupConfigs.Count <= groupIndex || sceneConfigInfo == null ||
+            var groups = SceneConfigData.sceneConfig.groupConfigs;
+            if (groupIndex < 0 || groupIndex >= groups.Count || sceneConfigInfo == null ||
                 string.IsNullOrEmpty(sceneConfigInfo.scenePath) || string.IsNullOrEmpty(sceneConfigInfo.sceneGUID) ||
                 string.IsNullOrEmpty(sceneConfigInfo.sceneName))
             {
                 return;
             }
 
-            if (SceneConfigData.sceneConfig.groupConfigs[groupIndex].sceneInfos.Count > 0)
-            {
-                if (SceneConfigData.sceneConfig.groupConfigs[groupIndex].sceneInfos
-                    .Any(item => item.sceneGUID == sceneConfigInfo.sceneGUID)) return;
-            }
+            if (groups[groupIndex].sceneInfos.Any(item => item.sceneGUID == sceneConfigInfo.sceneGUID)) return;
 
-            SceneConfigData.sceneConfig.groupConfigs[groupIndex].sceneInfos.Add(sceneConfigInfo);
+            groups[groupIndex].sceneInfos.Add(sceneConfigInfo);
             QOSWindow.RefreshGetSceneConfigInfos();
 
-            SceneConfigData.instance.SaveDate();
-            Debug.Log(
-                "添加 " + sceneConfigInfo.sceneName + " 场景到分组" +
-                SceneConfigData.sceneConfig.groupConfigs[groupIndex].groupName + " 成功！",
-                AssetDatabase.LoadAssetAtPath<SceneAsset>(sceneConfigInfo.scenePath));
+            // 批量添加时由调用方统一保存和记日志，避免每条场景都整份写盘
+            if (saveImmediately)
+            {
+                SceneConfigData.instance.SaveDate();
+                Debug.Log("添加 " + sceneConfigInfo.sceneName + " 场景到分组" + groups[groupIndex].groupName + " 成功！");
+            }
         }
 
         /// <summary>
@@ -213,10 +245,15 @@ namespace QuickOpenScene
         /// <param name="sceneConfigInfo">场景的配置信息</param>
         public static void RemoveSceneInfo(int groupIndex, SceneConfigInfo sceneConfigInfo)
         {
-            Debug.Log("删除 " + sceneConfigInfo.sceneName + " 场景成功！");
-            SceneConfigData.sceneConfig.groupConfigs[groupIndex].sceneInfos.Remove(sceneConfigInfo);
-            QOSWindow.RefreshGetSceneConfigInfos();
-            SceneConfigData.instance.SaveDate();
+            var groups = SceneConfigData.sceneConfig.groupConfigs;
+            if (groupIndex < 0 || groupIndex >= groups.Count || sceneConfigInfo == null) return;
+
+            if (groups[groupIndex].sceneInfos.Remove(sceneConfigInfo))
+            {
+                QOSWindow.RefreshGetSceneConfigInfos();
+                SceneConfigData.instance.SaveDate();
+                Debug.Log("删除 " + sceneConfigInfo.sceneName + " 场景成功！");
+            }
         }
 
         /// <summary>
@@ -225,19 +262,26 @@ namespace QuickOpenScene
         /// <param name="sceneConfigInfo">场景的配置信息</param>
         public static void RemoveSceneInfo(SceneConfigInfo sceneConfigInfo)
         {
-            for (int i = 0; i < SceneConfigData.sceneConfig.groupConfigs.Count; i++)
+            if (sceneConfigInfo == null) return;
+
+            bool changed = false;
+            foreach (var group in SceneConfigData.sceneConfig.groupConfigs)
             {
-                for (int j = 0; j < SceneConfigData.sceneConfig.groupConfigs[i].sceneInfos.Count; j++)
+                // 倒序遍历，避免删除元素时跳过后面的数据
+                for (int i = group.sceneInfos.Count - 1; i >= 0; i--)
                 {
-                    if (SceneConfigData.sceneConfig.groupConfigs[i].sceneInfos[j] == sceneConfigInfo)
-                    {
-                        Debug.Log("删除 " + SceneConfigData.sceneConfig.groupConfigs[i].groupName + " 分组内的 " +
-                                  sceneConfigInfo.sceneName + " 场景成功！");
-                        SceneConfigData.sceneConfig.groupConfigs[i].sceneInfos.Remove(sceneConfigInfo);
-                        QOSWindow.RefreshGetSceneConfigInfos();
-                        SceneConfigData.instance.SaveDate();
-                    }
+                    if (group.sceneInfos[i] != sceneConfigInfo) continue;
+
+                    group.sceneInfos.RemoveAt(i);
+                    changed = true;
+                    Debug.Log("删除 " + group.groupName + " 分组内的 " + sceneConfigInfo.sceneName + " 场景成功！");
                 }
+            }
+
+            if (changed)
+            {
+                QOSWindow.RefreshGetSceneConfigInfos();
+                SceneConfigData.instance.SaveDate();
             }
         }
 
@@ -254,7 +298,8 @@ namespace QuickOpenScene
             else
             {
                 string path = Config.PluginPath + "/ChangeLog.txt";
-                Config.LogText = AssetDatabase.LoadAssetAtPath<TextAsset>(path).text;
+                var asset = AssetDatabase.LoadAssetAtPath<TextAsset>(path);
+                Config.LogText = asset != null ? asset.text : string.Empty;
             }
         }
 

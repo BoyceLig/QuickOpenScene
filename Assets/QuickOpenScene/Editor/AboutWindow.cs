@@ -141,7 +141,6 @@ namespace QuickOpenScene
             GUILayout.Label("关于界面：", EditorStyles.boldLabel);
             Config.AutoOpenAbout = EditorGUILayout.Popup(Config.AutoOpenAbout, autoOpenAboutString, GUILayout.ExpandWidth(false), GUILayout.Width(120));
             EditorGUILayout.EndHorizontal();
-            Repaint();
         }
     }
 }

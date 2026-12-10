@@ -2,7 +2,6 @@ using System;
 using System.ComponentModel;
 using UnityEditor;
 using UnityEngine;
-using UnityEngine.Windows;
 
 namespace QuickOpenScene
 {
@@ -25,7 +24,7 @@ namespace QuickOpenScene
     public class Config
     {
         //当前版本
-        public const string currVersion = "1.9.7";
+        public const string currVersion = "2.0.0";
 
         public const string sceneConfigDatePath = "UserSettings/QOSUserSettings.asset";
 
@@ -59,12 +58,22 @@ namespace QuickOpenScene
         {
             get
             {
-                //PluginPath有数据，但是挪位置了，从新查找位置
-                if (!Directory.Exists(GetValue(ref pluginPath, "PluginPath", SceneConfigManage.GetPluginPath())))
+                if (string.IsNullOrEmpty(pluginPath))
                 {
-                    SetValue(ref pluginPath, "PluginPath", SceneConfigManage.GetPluginPath());
+                    pluginPath = EditorUserSettings.GetConfigValue("PluginPath");
                 }
-                return pluginPath;
+
+                // 缓存有效时不要再做一次全库 AssetDatabase.FindAssets
+                if (string.IsNullOrEmpty(pluginPath) || !System.IO.Directory.Exists(pluginPath))
+                {
+                    string found = SceneConfigManage.GetPluginPath();
+                    if (!string.IsNullOrEmpty(found))
+                    {
+                        SetValue(ref pluginPath, "PluginPath", found);
+                    }
+                }
+
+                return pluginPath ?? string.Empty;
             }
         }
 
@@ -84,11 +93,9 @@ namespace QuickOpenScene
             }
             set
             {
-                if (latestVersion != value)
-                {
-                    latestVersion = value;
-                    SessionState.SetString("QuickOpenSceneLatestVersion", value);
-                }
+                if (string.IsNullOrEmpty(value) || latestVersion == value) return;
+                latestVersion = value;
+                SessionState.SetString("QuickOpenSceneLatestVersion", value);
             }
         }
 
@@ -153,8 +160,6 @@ namespace QuickOpenScene
             }
         }
 
-        static Version currVersionV, latestVersionV;
-        static bool needUpdata;
         /// <summary>
         /// 是否需要更新
         /// </summary>
@@ -162,21 +167,31 @@ namespace QuickOpenScene
         {
             get
             {
-                if (currVersionV == null)
-                {
-                    currVersionV = new Version(currVersion);
-                }
-                if (latestVersionV == null)
-                {
-                    latestVersionV = new Version(LatestVersion);
-                }
-
-                if (currVersionV < latestVersionV)
-                {
-                    needUpdata = true;
-                };
-                return needUpdata;
+                return TryParseVersion(currVersion, out var current) &&
+                       TryParseVersion(LatestVersion, out var latest) &&
+                       current < latest;
             }
+        }
+
+        static bool TryParseVersion(string text, out Version version)
+        {
+            version = null;
+            if (string.IsNullOrEmpty(text)) return false;
+
+            string value = text.Trim();
+            if (value.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+            {
+                value = value.Substring(1).Trim();
+            }
+
+            // 兼容 1.9.8-beta 这类预发布 tag
+            int suffix = value.IndexOf('-');
+            if (suffix > 0)
+            {
+                value = value.Substring(0, suffix);
+            }
+
+            return Version.TryParse(value, out version);
         }
 
         static int sortbyIndex;
@@ -206,7 +221,7 @@ namespace QuickOpenScene
             }
         }
 
-        static int groupIndexPanel;
+        static int groupIndexPanel = -1;
         /// <summary>
         /// 当前分组的面板序号
         /// </summary>
@@ -214,24 +229,31 @@ namespace QuickOpenScene
         {
             get
             {
-                if (groupIndexPanel == 0)
+                int count = SceneConfigData.sceneConfig.groupConfigs.Count;
+                if (groupIndexPanel < 0)
                 {
                     groupIndexPanel = SessionState.GetInt("GroupIndexPanel", 0);
                 }
-                else if (groupIndexPanel > SceneConfigData.sceneConfig.groupConfigs.Count)
-                {
-                    groupIndexPanel = SceneConfigData.sceneConfig.groupConfigs.Count;
-                }
+
+                // 分组被删除后 SessionState 里可能残留越界的序号
+                if (groupIndexPanel < 0) groupIndexPanel = 0;
+                if (groupIndexPanel > count) groupIndexPanel = count;
                 return groupIndexPanel;
             }
             set
             {
-                if (value != groupIndexPanel)
+                int count = SceneConfigData.sceneConfig.groupConfigs.Count;
+                int clamped = value < 0 ? 0 : (value > count ? count : value);
+                if (clamped == groupIndexPanel) return;
+
+                groupIndexPanel = clamped;
+                SessionState.SetInt("GroupIndexPanel", clamped);
+                QOSWindow.RefreshGetSceneConfigInfos();
+
+                // 不要为了发一个事件而新建窗口
+                foreach (var window in Resources.FindObjectsOfTypeAll<QOSWindow>())
                 {
-                    QOSWindow.RefreshGetSceneConfigInfos();
-                    SessionState.SetInt("GroupIndexPanel", value);
-                    groupIndexPanel = value;
-                    EditorWindow.GetWindow<QOSWindow>().SendEvent(EditorGUIUtility.CommandEvent("GroupIndexPanelChange"));
+                    window.SendEvent(EditorGUIUtility.CommandEvent("GroupIndexPanelChange"));
                 }
             }
         }
@@ -307,6 +329,11 @@ namespace QuickOpenScene
             }
         }
 
+        public static void InvalidateGroupStr()
+        {
+            groupStr = null;
+        }
+
         static string logText;
         public static string LogText
         {
@@ -314,7 +341,13 @@ namespace QuickOpenScene
             {
                 if (logText == null)
                 {
-                    logText = SessionState.GetString("QOSLogText", AssetDatabase.LoadAssetAtPath<TextAsset>(PluginPath + "/ChangeLog.txt").text);
+                    logText = SessionState.GetString("QOSLogText", null);
+                    if (logText == null)
+                    {
+                        // 插件被挪走或 ChangeLog 缺失时，LoadAssetAtPath 会返回 null
+                        var asset = AssetDatabase.LoadAssetAtPath<TextAsset>(PluginPath + "/ChangeLog.txt");
+                        logText = asset != null ? asset.text : string.Empty;
+                    }
                 }
                 return logText;
             }
