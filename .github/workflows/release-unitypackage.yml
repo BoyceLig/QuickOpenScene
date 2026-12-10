@@ -30,7 +30,7 @@ jobs:
           fetch-depth: 0
 
       - name: Resolve version from tag
-        shell: pwsh
+        shell: powershell
         run: |
           $tag = "${{ github.ref_name }}"
           $version = $tag -replace '^v', ''
@@ -40,7 +40,7 @@ jobs:
           [IO.File]::AppendAllText($env:GITHUB_ENV, "QOS_VERSION=$version`n")
 
       - name: Validate package version
-        shell: pwsh
+        shell: powershell
         run: |
           $path = Join-Path $env:QOS_PACKAGE_DIR 'package.json'
           if (-not (Test-Path $path)) { throw "未找到 $path" }
@@ -51,7 +51,7 @@ jobs:
           Write-Output "版本校验通过：$version"
 
       - name: Generate release notes from ChangeLog
-        shell: pwsh
+        shell: powershell
         run: |
           $lines = Get-Content $env:QOS_CHANGELOG_PATH -Encoding UTF8
           $header = "v $($env:QOS_VERSION)"
@@ -73,7 +73,7 @@ jobs:
           Write-Output "发布说明已生成：$notesPath"
 
       - name: Export unitypackage
-        shell: pwsh
+        shell: powershell
         run: |
           $unity = $env:UNITY_EDITOR_PATH
           if ([string]::IsNullOrWhiteSpace($unity)) {
