@@ -13,7 +13,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # 自托管 runner 上已安装并激活 Unity；可通过仓库 Variables 覆盖路径
+  # Self-hosted Windows runner with Unity installed and activated.
+  # Override UNITY_EDITOR_PATH via repository Variables when needed.
   UNITY_EDITOR_PATH: ${{ vars.UNITY_EDITOR_PATH }}
   QOS_PACKAGE_DIR: Assets/QuickOpenScene
   QOS_CHANGELOG_PATH: Assets/QuickOpenScene/ChangeLog.txt
@@ -35,20 +36,20 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $version = $tag -replace '^v', ''
           if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            throw "Tag '$tag' 不是有效的版本号（示例：2.0.0 或 v2.0.0）。"
+            throw "Tag '$tag' is not a valid version (example: 2.0.0 or v2.0.0)."
           }
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "QOS_VERSION=$version`n")
+          [IO.File]::AppendAllText($env:GITHUB_ENV, 'QOS_VERSION=' + $version + [Environment]::NewLine)
 
       - name: Validate package version
         shell: powershell
         run: |
           $path = Join-Path $env:QOS_PACKAGE_DIR 'package.json'
-          if (-not (Test-Path $path)) { throw "未找到 $path" }
+          if (-not (Test-Path $path)) { throw "Not found: $path" }
           $version = (Get-Content $path -Raw | ConvertFrom-Json).version
           if ($version -ne $env:QOS_VERSION) {
-            throw "版本号不一致：tag=$($env:QOS_VERSION)，package.json=$version"
+            throw "Version mismatch: tag=$($env:QOS_VERSION), package.json=$version"
           }
-          Write-Output "版本校验通过：$version"
+          Write-Output "Version check passed: $version"
 
       - name: Generate release notes from ChangeLog
         shell: powershell
@@ -56,7 +57,7 @@ jobs:
           $lines = Get-Content $env:QOS_CHANGELOG_PATH -Encoding UTF8
           $header = "v $($env:QOS_VERSION)"
           $start = [Array]::FindIndex($lines, [Predicate[string]]{ param($line) $line.Trim() -eq $header })
-          if ($start -lt 0) { throw "ChangeLog 中未找到版本段落：$header" }
+          if ($start -lt 0) { throw "ChangeLog section not found: $header" }
 
           $notes = New-Object System.Collections.Generic.List[string]
           for ($i = $start + 1; $i -lt $lines.Count; $i++) {
@@ -64,13 +65,13 @@ jobs:
             if ([string]::IsNullOrWhiteSpace($line)) { break }
             $notes.Add($line)
           }
-          if ($notes.Count -eq 0) { throw "ChangeLog 段落 $header 没有条目" }
+          if ($notes.Count -eq 0) { throw "No entries in ChangeLog section $header" }
 
           New-Item -ItemType Directory -Force -Path $env:QOS_OUTPUT_DIR | Out-Null
           $notesPath = Join-Path $env:QOS_OUTPUT_DIR 'release-notes.md'
           [IO.File]::WriteAllLines($notesPath, $notes.ToArray(), (New-Object Text.UTF8Encoding($false)))
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_NOTES_PATH=$notesPath`n")
-          Write-Output "发布说明已生成：$notesPath"
+          [IO.File]::AppendAllText($env:GITHUB_ENV, 'RELEASE_NOTES_PATH=' + $notesPath + [Environment]::NewLine)
+          Write-Output "Release notes generated: $notesPath"
 
       - name: Export unitypackage
         shell: powershell
@@ -80,7 +81,7 @@ jobs:
             $unity = 'E:\Program Files\Unity\2022.3.62f3\Editor\Unity.exe'
           }
           if (-not (Test-Path $unity)) {
-            throw "未找到 Unity Editor：$unity。请设置仓库变量 UNITY_EDITOR_PATH。"
+            throw "Unity Editor not found: $unity. Set repository variable UNITY_EDITOR_PATH."
           }
 
           $logPath = Join-Path $env:GITHUB_WORKSPACE 'unity-export.log'
@@ -96,9 +97,9 @@ jobs:
           }
 
           $packagePath = Join-Path $env:QOS_OUTPUT_DIR "QuickOpenScene-$($env:QOS_VERSION).unitypackage"
-          if (-not (Test-Path $packagePath)) { throw "未生成 unitypackage：$packagePath" }
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "PACKAGE_PATH=$packagePath`n")
-          Write-Output "unitypackage 已生成：$packagePath"
+          if (-not (Test-Path $packagePath)) { throw "Missing unitypackage: $packagePath" }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, 'PACKAGE_PATH=' + $packagePath + [Environment]::NewLine)
+          Write-Output "unitypackage generated: $packagePath"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
