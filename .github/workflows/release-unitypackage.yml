@@ -73,6 +73,30 @@ jobs:
           [IO.File]::AppendAllText($env:GITHUB_ENV, 'RELEASE_NOTES_PATH=' + $notesPath + [Environment]::NewLine)
           Write-Output "Release notes generated: $notesPath"
 
+      - name: Remove local-only Codely package
+        shell: powershell
+        run: |
+          $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'Packages/manifest.json'
+          $lockPath = Join-Path $env:GITHUB_WORKSPACE 'Packages/packages-lock.json'
+          $packageName = 'cn.tuanjie.ai.generators'
+          $utf8 = New-Object Text.UTF8Encoding($false)
+
+          $manifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($manifest.dependencies.PSObject.Properties.Name -contains $packageName) {
+            $manifest.dependencies.PSObject.Properties.Remove($packageName)
+            [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 20) + [Environment]::NewLine, $utf8)
+            Write-Output "Removed $packageName from manifest.json"
+          }
+
+          if (Test-Path $lockPath) {
+            $lock = Get-Content $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($lock.dependencies.PSObject.Properties.Name -contains $packageName) {
+              $lock.dependencies.PSObject.Properties.Remove($packageName)
+              [IO.File]::WriteAllText($lockPath, ($lock | ConvertTo-Json -Depth 50) + [Environment]::NewLine, $utf8)
+              Write-Output "Removed $packageName from packages-lock.json"
+            }
+          }
+
       - name: Export unitypackage
         shell: powershell
         run: |
