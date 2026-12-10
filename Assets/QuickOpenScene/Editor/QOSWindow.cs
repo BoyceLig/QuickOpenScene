@@ -418,7 +418,8 @@ namespace QuickOpenScene
             }
 
             float contentHeight = _sceneBtn.headerHeight + view.Length * _sceneBtn.elementHeight;
-            Rect viewRect = new Rect(0f, 0f, Mathf.Max(1f, rect.width - 18f), contentHeight);
+            float viewWidth = contentHeight > rect.height ? rect.width - 18f : rect.width;
+            Rect viewRect = new Rect(0f, 0f, Mathf.Max(1f, viewWidth), contentHeight);
             _scrollViewPos = GUI.BeginScrollView(rect, _scrollViewPos, viewRect);
             _sceneBtn.DoList(new Rect(0f, 0f, viewRect.width, viewRect.height));
             GUI.EndScrollView();
