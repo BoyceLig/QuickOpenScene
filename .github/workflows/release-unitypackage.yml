@@ -45,7 +45,7 @@ jobs:
         run: |
           $path = Join-Path $env:QOS_PACKAGE_DIR 'package.json'
           if (-not (Test-Path $path)) { throw "Not found: $path" }
-          $version = (Get-Content $path -Raw | ConvertFrom-Json).version
+          $version = (Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json).version
           if ($version -ne $env:QOS_VERSION) {
             throw "Version mismatch: tag=$($env:QOS_VERSION), package.json=$version"
           }
